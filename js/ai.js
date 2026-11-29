@@ -326,7 +326,8 @@ ATURAN WAJIB:
   }
 
   const material = (doc) => doc.pages.map((p) => `[${p.label}]\n${p.text}`).join("\n\n");
-  const userTurn = (doc, task) => [{ role: "user", parts: [{ text: `MATERI:\n"""\n${material(doc)}\n"""\n\nTUGAS:\n${task}` }] }];
+  // doc.kisi (opsional): kisi-kisi dari modul BMP UT (tujuan, rangkuman, gaya soal resmi) untuk menentukan prioritas
+  const userTurn = (doc, task) => [{ role: "user", parts: [{ text: `MATERI:\n"""\n${material(doc)}\n"""\n\n${doc.kisi ? `KISI-KISI (diambil dari modul itu sendiri, bukan sumber luar):\n"""\n${doc.kisi}\n"""\n\n` : ""}TUGAS:\n${task}` }] }];
 
   const S = (type, extra = {}) => ({ type, ...extra });
   const STR = S("STRING");
@@ -535,7 +536,7 @@ ${hindari.map((h) => "- " + h.slice(0, 140)).join("\n")}` : ""}`),
       return call({
         onStatus, temperature: 0,
         system: RULES + "\nKamu sekarang bertindak sebagai PEMERIKSA soal yang ketat.",
-        contents: userTurn(doc, `Periksa setiap soal berikut TERHADAP MATERI:
+        contents: userTurn({ pages: doc.pages }, `Periksa setiap soal berikut TERHADAP MATERI:
 ${JSON.stringify(list, null, 1)}
 
 Untuk setiap soal tentukan "status":

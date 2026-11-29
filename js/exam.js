@@ -43,6 +43,10 @@ async function openExamSetup(prev) {
       <label class="check"><input type="checkbox" name="exJenis" value="isian" ${jenis.includes("isian") ? "checked" : ""}>Isian singkat</label></div></div>
     <label class="check" style="margin:4px 0 8px"><input type="checkbox" id="exTimer" ${o.menit !== 0 ? "checked" : ""}> Pakai pengatur waktu</label>
     <label class="field" id="exMenitWrap" ${o.menit === 0 ? "hidden" : ""}><span>Waktu (menit)</span><input type="number" id="exMenit" min="5" max="240" value="${o.menit || 45}"></label>
+    ${docs.some((d) => (utEnsure(d), d.ut?.nTes)) ? `<label class="field"><span>Soal asli modul (Tes Formatif, kunci resmi)</span><select id="exAsli">
+      ${[[0, "Tidak dipakai — semua soal baru dari AI"], [0.3, "Campur ±30% soal asli + soal baru AI"], [0.5, "Campur ±50% soal asli + soal baru AI"], [1, "Hanya soal asli (tanpa AI, tanpa kuota)"]].map(([v, l]) => `<option value="${v}" ${(o.asli ?? 0.3) == v ? "selected" : ""}>${l}</option>`).join("")}
+    </select></label>
+    <p class="small muted" style="margin-top:-6px">Soal baru dari AI mengikuti kisi-kisi modul (Capaian Pembelajaran, Rangkuman) dan gaya soal Tes Formatif.</p>` : ""}
     <label class="check" style="margin-bottom:12px"><input type="checkbox" id="exPeriksa" ${verify ? "checked" : ""}> Periksa ulang setiap soal (lebih akurat)</label>
     <p class="small muted" id="exCalls"></p>
     <button class="btn primary block" data-act="examCreate">Buat &amp; mulai simulasi</button>`);
@@ -56,14 +60,15 @@ function readExamSetup() {
     jenis: [...document.querySelectorAll("input[name=exJenis]:checked")].map((i) => i.value),
     menit: document.getElementById("exTimer").checked ? Math.max(5, +document.getElementById("exMenit").value || 45) : 0,
     periksa: document.getElementById("exPeriksa").checked,
+    asli: +(document.getElementById("exAsli")?.value || 0),
   };
 }
 function updateExamCalls() {
   const el = document.getElementById("exCalls");
   if (!el) return;
   const o = readExamSetup();
-  const g = Math.ceil(Math.min(o.docIds.length, o.jumlah) / EXAM_MODS_PER_CALL);
-  el.textContent = o.docIds.length ? `${o.docIds.length} modul → sekitar ${Math.floor(o.jumlah / o.docIds.length) || 1} soal per modul. Memakai ±${g * (o.periksa ? 2 : 1)} panggilan AI.` : "Pilih minimal satu modul.";
+  const g = o.asli >= 1 ? 0 : Math.ceil(Math.min(o.docIds.length, o.jumlah) / EXAM_MODS_PER_CALL);
+  el.textContent = o.docIds.length ? `${o.docIds.length} modul → sekitar ${Math.floor(o.jumlah / o.docIds.length) || 1} soal per modul. ${g ? `Memakai ±${g * (o.periksa ? 2 : 1)} panggilan AI.` : "Tanpa AI (soal asli modul)."}` : "Pilih minimal satu modul.";
 }
 
 // ---------- Membuat soal ----------
@@ -75,10 +80,22 @@ async function createExam(o) {
     const all = await DB.all();
     const docs = all.filter((d) => o.docIds.includes(d.id)).sort((a, b) => byName(modName(a), modName(b)));
     const n = docs.length;
+    docs.forEach((d) => { Object.assign(d, { topik: d.topik || [], quizzes: d.quizzes || [], cards: d.cards || [] }); utEnsure(d); });
     // Bagi rata: sisa soal diberikan ke modul-modul awal
-    const dist = docs.map((d, i) => ({ d, k: Math.floor(o.jumlah / n) + (i < o.jumlah % n ? 1 : 0) })).filter((x) => x.k > 0);
+    let dist = docs.map((d, i) => ({ d, k: Math.floor(o.jumlah / n) + (i < o.jumlah % n ? 1 : 0) })).filter((x) => x.k > 0);
+    // Soal asli Tes Formatif (kunci resmi) per modul, sisanya dibuat AI
+    const asliSoal = [];
+    if (o.asli > 0) {
+      dist = dist.map((x) => {
+        const pool = shuffle(x.d.ut ? utOriginalSoal(x.d.ut, x.d).tes : []);
+        const take = pool.slice(0, Math.min(pool.length, o.asli >= 1 ? x.k : Math.round(x.k * o.asli)));
+        asliSoal.push(...take);
+        return { ...x, k: o.asli >= 1 ? 0 : x.k - take.length };
+      }).filter((x) => x.k > 0);
+    }
     const prevExams = (await DB.exams.all()).filter((e) => e.kursus === state.folder);
-    const hindari = [...docs.flatMap((d) => allSoal(d)), ...prevExams.flatMap((e) => e.soal)].map((s) => s.pertanyaan);
+    // Soal asli modul juga dihindari agar AI membuat soal yang benar-benar baru
+    const hindari = [...docs.flatMap((d) => allSoal(d)), ...prevExams.flatMap((e) => e.soal), ...docs.flatMap((d) => d.ut ? utOriginalSoal(d.ut).tes : [])].map((s) => s.pertanyaan);
     const hindariPick = shuffle([...new Set(hindari)]).slice(0, 80);
     const groups = [];
     for (let i = 0; i < dist.length; i += EXAM_MODS_PER_CALL) groups.push(dist.slice(i, i + EXAM_MODS_PER_CALL));
@@ -90,6 +107,8 @@ async function createExam(o) {
       status(`Membuat soal ${names[0]}${g.length > 1 ? "–" + names[names.length - 1] : ""} (${gi + 1}/${groups.length})…`);
       const budget = Math.min(60000, Math.floor(CHUNK_CHARS / g.length));
       const src = { pages: g.flatMap((x) => samplePages(x.d.pages, budget, usedLabels(x.d)).map((p) => ({ label: `${modName(x.d)} · ${p.label}`, text: p.text }))) };
+      const kisi = g.filter((x) => x.d.ut).map((x) => `### ${modName(x.d)}\n${utKisiText(x.d.ut, Math.floor(12000 / g.length))}`).join("\n\n");
+      if (kisi) src.kisi = kisi;
       const r = await AI.exam(src, g.map((x) => ({ name: modName(x.d), k: x.k })), o, hindariPick, status);
       // Tentukan modul asal tiap soal dari letak kutipannya di file (bukan sekadar klaim AI)
       const locate = (s) => {
@@ -105,7 +124,8 @@ async function createExam(o) {
       dropped += res.soal.length - ok.length + res.info.dibuang + res.info.formatRusak;
       soal.push(...ok);
     }
-    if (!soal.length) throw new Error("Tidak ada soal yang lolos pemeriksaan. Coba lagi.");
+    soal.push(...asliSoal);
+    if (!soal.length) throw new Error(o.asli > 0 ? "Tidak ada soal (modul tidak memiliki Tes Formatif dan soal AI tidak lolos pemeriksaan)." : "Tidak ada soal yang lolos pemeriksaan. Coba lagi.");
     const exam = { id: uid(), kursus: state.folder, createdAt: Date.now(), opts: o, soal: shuffleSoal(soal), answers: {}, marks: {}, startedAt: Date.now(), finishedAt: null, info: { diminta: o.jumlah, dibuang: dropped } };
     await DB.exams.put(exam);
     await openExam(exam.id);
@@ -299,5 +319,5 @@ document.addEventListener("input", (ev) => {
 });
 document.addEventListener("change", (ev) => {
   if (ev.target.id === "exTimer") document.getElementById("exMenitWrap").hidden = !ev.target.checked;
-  if (["exMod", "exJenis"].includes(ev.target.name) || ["exJumlah", "exPeriksa"].includes(ev.target.id)) updateExamCalls();
+  if (["exMod", "exJenis"].includes(ev.target.name) || ["exJumlah", "exPeriksa", "exAsli"].includes(ev.target.id)) updateExamCalls();
 });

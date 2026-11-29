@@ -25,6 +25,17 @@ Aplikasi belajar pribadi: unggah materi (PDF, Word, TXT, atau foto catatan), lal
    - nilai dirinci per modul, dengan tombol langsung ke modul yang perlu diulang,
    - latih ulang soal yang salah atau acak ulang tanpa kuota.
 
+10. **Kisi-kisi BMP Universitas Terbuka**: unggah PDF Buku Materi Pokok utuh (misalnya `FSIH4105 - Hukum Pidana.pdf`). Aplikasi akan:
+    - memecahnya otomatis menjadi folder berisi Modul 1–12,
+    - membaca bagian kisi-kisi tiap modul **tanpa AI**: Capaian Pembelajaran, Rangkuman tiap Kegiatan Belajar, Latihan dan petunjuk jawabannya, serta Tes Formatif dengan kunci resminya.
+
+    Kisi-kisi ini dipakai untuk:
+    - tab **Kisi-kisi UT** di setiap modul, berisi Tes Formatif asli, latihan esai, dan tombol "Soal baru gaya UAS",
+    - prioritas semua pembuatan AI (ringkasan, topik, kartu, soal), dengan gaya soal meniru Tes Formatif,
+    - **Simulasi Ujian**: soal asli dapat dicampur dengan soal baru AI (30%, 50%), atau dipakai seluruhnya tanpa kuota.
+
+    Modul hasil Gambar → PDF juga dibaca kisi-kisinya jika teks OCR-nya memuat bagian-bagian tersebut.
+
 ## Hemat kuota gratis
 
 - **Banyak model Gemini bergiliran.** Di Pengaturan, centang beberapa model Gemini, misalnya Flash dan Flash-Lite dari beberapa generasi. Masing-masing punya kuota harian sendiri, dan jika satu habis, aplikasi otomatis pindah ke model berikutnya.

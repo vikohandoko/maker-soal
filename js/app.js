@@ -103,7 +103,7 @@ async function pageImageURL(doc, label) {
   if (img) return URL.createObjectURL(img);
   const m = label.match(/^(?:(.*) · )?Halaman (\d+)$/);
   if (!m) return null;
-  const key = `${doc.id}|pdf|${m[1] || ""}`;
+  const key = doc.pdfKey || `${doc.id}|pdf|${m[1] || ""}`; // pdfKey: satu PDF buku dipakai bersama semua modulnya
   let pdf = _pdfCache.get(key);
   if (!pdf) {
     const blob = await DB.files.get(key);
@@ -145,7 +145,7 @@ function usageHtml() {
 function pagesFor(doc, labels) {
   const set = new Set(labels || []);
   const pages = doc.pages.filter((p) => set.has(p.label));
-  return { pages: samplePages(pages.length ? pages : doc.pages, CHUNK_CHARS, usedLabels(doc)) };
+  return withKisi(doc, { pages: samplePages(pages.length ? pages : doc.pages, CHUNK_CHARS, usedLabels(doc)) });
 }
 const isLong = (doc) => docChars(doc.pages) > CHUNK_CHARS;
 const nTopics = (chars) => Math.max(3, Math.min(12, Math.round(chars / 12000))); // ±6–8 topik per modul UT
@@ -159,7 +159,7 @@ async function perChunk(doc, status, what, fn) {
   for (let i = 0; i < chunks.length; i++) {
     const part = { i: i + 1, n: chunks.length, range: rangeText(chunks[i]) };
     status(`${what} — bagian ${i + 1} dari ${chunks.length} (${part.range})…`);
-    out.push({ ...(await fn({ pages: chunks[i] }, part)), range: part.range });
+    out.push({ ...(await fn(withKisi(doc, { pages: chunks[i] }), part)), range: part.range });
   }
   return out;
 }
@@ -169,21 +169,21 @@ function mergeIstilah(lists) {
 }
 // Ringkasan + istilah + peta topik (1 panggilan, atau per bagian + 1 penggabungan untuk modul panjang)
 async function buildSetup(doc, status) {
-  if (!isLong(doc)) return AI.setup(doc, nTopics(docChars(doc.pages)), status);
+  if (!isLong(doc)) return AI.setup(withKisi(doc, doc), nTopics(docChars(doc.pages)), status);
   const parts = await perChunk(doc, status, "Membaca modul", (sub, part) => AI.setup(sub, nTopics(docChars(sub.pages), true), status, part));
   status("Menggabungkan ringkasan semua bagian…");
   const m = await AI.mergeSummary(parts, "sedang", status);
   return { judul: m.judul, ringkasan: m.ringkasan, istilah: mergeIstilah(parts.map((p) => p.istilah)), topik: parts.flatMap((p) => p.topik || []) };
 }
 async function buildSummary(doc, detail, status) {
-  if (!isLong(doc)) return AI.summary(doc, detail, status);
+  if (!isLong(doc)) return AI.summary(withKisi(doc, doc), detail, status);
   const parts = await perChunk(doc, status, "Meringkas", (sub, part) => AI.summary(sub, detail, status, part));
   status("Menggabungkan ringkasan semua bagian…");
   const m = await AI.mergeSummary(parts, detail, status);
   return { judul: m.judul, ringkasan: m.ringkasan, istilah: mergeIstilah(parts.map((p) => p.istilah)) };
 }
 async function buildTopics(doc, status) {
-  if (!isLong(doc)) return (await AI.topicMap(doc, nTopics(docChars(doc.pages)), status)).topik;
+  if (!isLong(doc)) return (await AI.topicMap(withKisi(doc, doc), nTopics(docChars(doc.pages)), status)).topik;
   const parts = await perChunk(doc, status, "Membuat peta materi", (sub, part) => AI.topicMap(sub, nTopics(docChars(sub.pages), true), status, part));
   return parts.flatMap((p) => p.topik || []);
 }
@@ -206,7 +206,7 @@ function scopeFor(id) {
   const d = state.doc, v = document.getElementById(id)?.value || "all";
   if (v.startsWith("t:")) {
     const t = d.topik.find((x) => "t:" + x.id === v);
-    return { src: pagesFor(d, t.lokasi), label: `Topik: ${t.judul}`, fokus: `hanya tentang topik "${t.judul}"` };
+    return { src: pagesFor(d, t.lokasi), label: `Topik: ${t.judul}`, fokus: `hanya tentang topik "${t.judul}"` }; // pagesFor sudah membawa kisi-kisi
   }
   let pages = d.pages, label = null;
   if (v === "range") {
@@ -217,7 +217,7 @@ function scopeFor(id) {
   }
   const picked = samplePages(pages, CHUNK_CHARS, usedLabels(d));
   if (picked.length < pages.length) toast(`Materi panjang: kali ini diambil ${picked.length} dari ${pages.length} bagian (diutamakan yang belum tercakup). Ulangi untuk bagian lainnya.`);
-  return { src: { pages: picked }, label: label || (picked.length < pages.length ? `${picked.length} bagian terpilih` : null) };
+  return { src: withKisi(d, { pages: picked }), label: label || (picked.length < pages.length ? `${picked.length} bagian terpilih` : null) };
 }
 function sanitizeTopics(doc, list) {
   const labels = doc.pages.map((p) => p.label);
@@ -429,6 +429,9 @@ async function handleFiles(files) {
   if (!AI.settings.key) { openSettings(); return toast("Isi API key dulu sebelum mengunggah.", "err"); }
   await run("Membaca file…", async (status) => {
     const r = await extractFiles(files, status);
+    // Buku Materi Pokok UT utuh (banyak modul dalam satu PDF) → dipecah per modul ke satu folder
+    const sp = files.length === 1 && /\.pdf$/i.test(files[0].name) ? utSplit(r.pages) : null;
+    if (sp) return saveUtBook(files[0], r, sp, status);
     const doc = {
       id: uid(), createdAt: Date.now(),
       name: files.length > 1 ? `${files[0].name} +${files.length - 1} file` : files[0].name,
@@ -449,10 +452,36 @@ async function handleFiles(files) {
   });
 }
 
+async function saveUtBook(file, r, sp, status) {
+  const kursus = file.name.replace(/\.pdf$/i, "").trim();
+  const titles = utTitles(sp.front);
+  const pdfKey = `book-${uid()}|pdf|`;
+  try { await DB.files.put(pdfKey, file); } catch { toast("PDF asli tidak bisa disimpan (penyimpanan penuh) — halaman asli tidak bisa ditampilkan.", "err"); }
+  let nTes = 0, nLat = 0;
+  for (const m of sp.modules) {
+    status(`Menyimpan Modul ${m.n} dari ${sp.modules.length}…`);
+    const judul = titles[m.n] ? titles[m.n][0].toUpperCase() + titles[m.n].slice(1) : "";
+    const doc = {
+      id: uid(), createdAt: Date.now() - m.n, // urutan stabil
+      name: `Modul ${m.n}${judul ? ": " + judul : ""}`, kursus, modul: `Modul ${m.n}`, kode: sp.kode, pdfKey,
+      pages: m.pages, method: "teks", truncated: false, totalPages: m.pages.length,
+      summary: null, topik: [], quizzes: [], cards: [], chat: [], feynman: [],
+    };
+    utEnsure(doc);
+    nTes += doc.ut?.nTes || 0; nLat += doc.ut?.nLatihan || 0;
+    await DB.put(doc);
+  }
+  state.view = "folder"; state.folder = kursus;
+  await render();
+  toast(`Buku ${sp.kode} dipecah menjadi ${sp.modules.length} modul. Kisi-kisi terbaca: ${nTes} soal Tes Formatif + ${nLat} latihan esai (kunci resmi). Menyiapkan semua modul…`);
+  runPrep(kursus);
+}
+
 async function openDoc(id, opts = {}) {
   const d = await DB.get(id);
   if (!d) return toast("Materi ini tidak ditemukan (mungkin tidak ada teks yang terbaca).", "err");
   Object.assign(d, { topik: d.topik || [], feynman: d.feynman || [], quizzes: d.quizzes || [], cards: d.cards || [], chat: d.chat || [] });
+  if (utEnsure(d)) await DB.put(d); // kisi-kisi BMP UT (lokal, tanpa AI)
   state.doc = d;
   state.view = "doc";
   state.tab = opts.tab || "belajar";
@@ -467,7 +496,9 @@ const TABS = [["belajar", "Belajar bertahap"], ["ringkasan", "Ringkasan"], ["soa
 
 function renderDoc() {
   const d = state.doc;
-  const body = { belajar: tabLearn, ringkasan: tabSummary, soal: tabQuiz, flashcard: tabCards, tanya: tabChat, feynman: tabFeynman }[state.tab]();
+  const tabs = d.ut ? [TABS[0], ["kisi", "Kisi-kisi UT"], ...TABS.slice(1)] : TABS;
+  if (!tabs.some(([k]) => k === state.tab)) state.tab = "belajar";
+  const body = { belajar: tabLearn, kisi: tabKisi, ringkasan: tabSummary, soal: tabQuiz, flashcard: tabCards, tanya: tabChat, feynman: tabFeynman }[state.tab]();
   app.innerHTML = `
     <div class="spread" style="margin-bottom:4px">
       ${d.kursus ? `<button class="link small" data-act="folder" data-name="${esc(d.kursus)}">← ${esc(d.kursus)}</button>`
@@ -478,7 +509,7 @@ function renderDoc() {
     <p class="small muted">${esc(d.name)} · ${d.pages.length} bagian · dibaca dengan ${d.method === "ocr" ? "OCR AI (hasil scan/foto)" : "ekstraksi teks"}</p>
     ${d.truncated ? `<div class="card notice small">File ini terpotong: hanya ${d.pages.length} dari ${d.totalPages} bagian yang tersimpan. Versi aplikasi sekarang sudah bisa membaca modul panjang — hapus materi ini lalu unggah ulang filenya agar semua halaman terbaca.</div>` : ""}
     ${d.method === "ocr" ? `<p class="small muted">Tips: hasil OCR bisa keliru membaca tulisan. Cek lewat "Teks hasil baca file".</p>` : ""}
-    <nav class="tabs" role="tablist">${TABS.map(([k, l]) => `<button class="tab" role="tab" aria-selected="${state.tab === k}" data-act="tab" data-tab="${k}">${l}</button>`).join("")}</nav>
+    <nav class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" aria-selected="${state.tab === k}" data-act="tab" data-tab="${k}">${l}</button>`).join("")}</nav>
     <div class="stack" style="margin-top:8px">${body}</div>
     ${state.tab === "ringkasan" ? `<p class="row" style="margin-top:32px;gap:20px"><button class="link small" data-act="docMove">${d.kursus ? "Pindahkan / ganti nama di folder" : "Pindahkan ke folder"}</button>
       <button class="link small" style="color:var(--bad)" data-act="docDelete">Hapus materi ini</button></p>` : ""}`;
@@ -839,7 +870,7 @@ function tabQuiz() {
       <select id="quizSel" style="width:100%" aria-label="Pilih set soal">
         ${d.quizzes.map((q) => `<option value="${q.id}" ${q.id === quiz.id ? "selected" : ""}>${fmtDate(q.createdAt)} · ${q.soal.length} soal${q.label ? " · " + esc(q.label) : " · " + q.opts.tingkat}</option>`).join("")}
       </select>
-      <p class="small muted" style="margin-top:8px">${inf.lokal ? "Disusun ulang dari soal tersimpan, tanpa AI." : `${inf.dibuat} soal dibuat${inf.formatRusak ? `, ${inf.formatRusak} dibuang karena formatnya rusak` : ""}${inf.diperiksa ?? quiz.opts.periksa ? `. Pemeriksa: ${inf.diperbaiki} diperbaiki, ${inf.dibuang} dibuang` : ""}.`}</p>
+      <p class="small muted" style="margin-top:8px">${quiz.asli ? "Soal asli dari modul dengan kunci/petunjuk jawaban resmi — tanpa AI." : inf.lokal ? "Disusun ulang dari soal tersimpan, tanpa AI." : `${inf.dibuat} soal dibuat${inf.formatRusak ? `, ${inf.formatRusak} dibuang karena formatnya rusak` : ""}${inf.diperiksa ?? quiz.opts.periksa ? `. Pemeriksa: ${inf.diperbaiki} diperbaiki, ${inf.dibuang} dibuang` : ""}.`}</p>
       <div class="row">
         <button class="btn sm" data-act="revealAll">${state.revealAll ? "Sembunyikan kunci" : "Tampilkan semua kunci"}</button>
         <button class="btn sm" data-act="quizReset">Acak &amp; ulangi</button>

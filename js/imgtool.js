@@ -314,6 +314,7 @@ async function saveModuleDoc(J, m) {
     pages, method: "ocr", truncated: false, totalPages: pages.length,
     summary: null, topik: [], quizzes: [], cards: [], chat: [], feynman: [],
   };
+  utEnsure(doc); // kisi-kisi BMP UT: Tes Formatif, Latihan, Rangkuman (lokal)
   await DB.put(doc);
   m.docId = doc.id;
 }
