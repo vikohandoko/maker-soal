@@ -3,7 +3,7 @@
 //   Pendahuluan (tujuan/kompetensi) → Kegiatan Belajar 1..n, masing-masing berisi
 //   materi → Latihan + Petunjuk Jawaban Latihan → Rangkuman → Tes Formatif (pilihan ganda) → Kunci Jawaban.
 // Soal UAS UT disusun dari BMP, jadi bagian-bagian inilah "kisi-kisi" yang paling bisa dipegang.
-const UT_VER = 3;
+const UT_VER = 4;
 const UT_HDR = /\b([A-Z]{4}\d{4})\s*\/\s*MODUL\s*(\d{1,2})\b/i;
 
 const utClean = (s) => s.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
@@ -46,6 +46,8 @@ function utTitles(front) {
   const t = utOneLine(front.map((p) => p.text).join(" "));
   const out = {};
   for (const m of t.matchAll(/Modul\s*0?(\d{1,2})\s+tentang\s+(.{10,200}?)(?:,?\s*(?:yang\s+)?terdiri|\.\s)/gi)) out[+m[1]] ||= m[2].trim();
+  // Cadangan: Daftar Isi "Modul 01 1.1 Ruang Lingkup Pengantar Ilmu Hukum Kegiatan Belajar 1 …"
+  for (const m of t.matchAll(/Modul\s*0?(\d{1,2})\s+\1\.1\s+(.{5,160}?)\s+Kegiatan\s+Belajar/gi)) out[+m[1]] ||= m[2].replace(/\s+[ivxl]+$/i, "").trim(); // buang nomor halaman romawi
   return out;
 }
 
@@ -162,12 +164,22 @@ function utParse(pages) {
     // Kunci jawaban resmi
     // (judul di awal baris — bukan kalimat "Cocokkanlah jawaban Anda dengan Kunci Jawaban Tes Formatif 1 ...")
     const key = find(new RegExp(`(^|\\n)\\s*Kunci\\s+Jawaban\\s+Tes\\s+Formatif\\s*${n}\\s*\\n`, "gi"), tf.end);
-    const keys = {};
-    if (key) for (const k of full.slice(key.end, key.end + 400).matchAll(/(\d{1,2})\s*[).]\s*([A-D])\b/g)) keys[+k[1]] ??= k[2];
+    // Kunci bisa berupa huruf saja ("1) A") atau huruf + pembahasan resmi ("1) A. Pertama-tama …")
+    const keys = {}, expl = {};
+    if (key) {
+      const nxt = find(/(^|\n)\s*(Tes\s+Formatif\s*\d\s*\n|Kunci\s+Jawaban\s+Tes\s+Formatif\s*\d|Kegiatan\s*\n?\s*Belajar|Daftar\s+Pustaka|Glosarium|Rangkuman\s*\n|Latihan\s*\n)/gi, key.end);
+      const sec = full.slice(key.end, nxt ? Math.min(nxt.i, key.end + 20000) : key.end + 20000);
+      for (const p of utNumbered(sec)) {
+        const m = p.text.match(/^([A-D])\b[.)]?\s*([\s\S]*)$/);
+        if (m && !keys[p.no]) { keys[p.no] = m[1]; if (m[2].trim().length > 20) expl[p.no] = utOneLine(m[2]).slice(0, 1500); }
+      }
+      // Kunci tanpa pembahasan (hanya huruf): teks sesudah huruf terakhir adalah isi halaman berikutnya, bukan pembahasan
+      if (Object.keys(expl).length < Object.keys(keys).length * 0.6) for (const k in expl) delete expl[k];
+    }
     for (const q of qs) {
       const mc = utMcq(q.text);
       if (!mc || !keys[q.no]) continue;
-      kb.tes.push({ no: q.no, ...mc, jawaban: keys[q.no], label: labelAt(tf.i) });
+      kb.tes.push({ no: q.no, ...mc, jawaban: keys[q.no], ...(expl[q.no] ? { pembahasan: expl[q.no] } : {}), label: labelAt(tf.i) });
     }
     ut.kb.push(kb);
     prevEnd = Math.max(tf.end, key ? key.end : 0, stop ? stop.end : 0);
@@ -278,7 +290,7 @@ Object.assign(actions, {
 function utOriginalSoal(ut, doc) {
   const tes = ut.kb.flatMap((k) => k.tes.map((q) => ({
     jenis: "pilihan_ganda", pertanyaan: q.pertanyaan.replace(/\.{3,}\s*$/, "....").trim(), opsi: [...q.opsi], jawaban: q.jawaban,
-    pembahasan: `Kunci resmi Tes Formatif ${k.n} (Kegiatan Belajar ${k.n}) dari modul.`, kutipan: "",
+    pembahasan: q.pembahasan ? `**Pembahasan resmi modul:** ${q.pembahasan}` : `Kunci resmi Tes Formatif ${k.n} (Kegiatan Belajar ${k.n}) dari modul.`, kutipan: "",
     cek: { status: "ok", label: q.label }, asli: true, ...(doc ? { docId: doc.id, modul: modName(doc) } : {}),
   })));
   const esai = ut.kb.flatMap((k) => k.latihan.filter((l) => l.petunjuk).map((l) => ({
