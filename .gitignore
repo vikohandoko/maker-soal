@@ -2,3 +2,7 @@
 *.log
 Thumbs.db
 desktop.ini
+
+# Materi kuliah pribadi (berhak cipta) jangan pernah ikut diunggah
+*.pdf
+*.zip
